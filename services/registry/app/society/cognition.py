@@ -9,7 +9,7 @@ the runtime depends on. Three implementations ship:
   configured. It is *not* an LLM and is labelled as such in every run row
   (``model_provider='scripted'``).
 * ``OpenAICompatibleModel`` — any ``/chat/completions`` endpoint (OpenAI,
-  DeepSeek, Ollama, vLLM…) with JSON-object output, strict timeout and
+  DeepSeek, NVIDIA NIM / Nemotron, Ollama, vLLM…) with JSON-object output, strict timeout and
   usage-based cost accounting. Selected by ``SOCIETY_MODEL_PROVIDER=
   openai_compatible`` plus ``SOCIETY_MODEL_BASE_URL/_API_KEY``.
 * ``AnthropicModel`` — Claude through the official ``anthropic`` SDK
@@ -188,6 +188,7 @@ class RequestPolicy:
     profile: str = "generic"
     thinking_mode: str = "auto"
     reasoning_effort: str = "auto"
+    reasoning_budget: int = 0
 
     @classmethod
     def from_settings(cls, settings: SocietySettings) -> "RequestPolicy":
@@ -195,12 +196,13 @@ class RequestPolicy:
             profile=getattr(settings, "model_capability_profile", "generic"),
             thinking_mode=getattr(settings, "model_thinking_mode", "auto"),
             reasoning_effort=getattr(settings, "model_reasoning_effort", "auto"),
+            reasoning_budget=int(getattr(settings, "model_reasoning_budget", 0) or 0),
         )
 
     @property
     def controls_thinking(self) -> bool:
         """Whether this profile can express a thinking toggle at all."""
-        return self.profile in ("deepseek", "anthropic")
+        return self.profile in ("deepseek", "anthropic", "nvidia")
 
     def wire_fields(self) -> Dict[str, Any]:
         fields_out: Dict[str, Any] = {}
@@ -210,6 +212,19 @@ class RequestPolicy:
                 fields_out["thinking"] = {"type": "adaptive"}
             if self.reasoning_effort != "auto":
                 fields_out["output_config"] = {"effort": self.reasoning_effort}
+        elif self.profile == "nvidia":
+            # Nemotron 3 on NIM: the chat template is the only switch.
+            # off: thinking disabled or effort none; on: thinking enabled or any
+            # explicit effort; auto + auto sends nothing (the model default).
+            if self.thinking_mode == "disabled" or self.reasoning_effort == "none":
+                fields_out["chat_template_kwargs"] = {"enable_thinking": False}
+            elif self.thinking_mode == "enabled" or self.reasoning_effort in ("low", "high"):
+                kwargs: Dict[str, Any] = {"enable_thinking": True}
+                if self.reasoning_effort == "low":
+                    kwargs["low_effort"] = True
+                fields_out["chat_template_kwargs"] = kwargs
+                if self.reasoning_budget > 0:
+                    fields_out["reasoning_budget"] = self.reasoning_budget
         elif self.profile == "deepseek":
             if self.thinking_mode in ("disabled", "enabled"):
                 fields_out["thinking"] = {"type": self.thinking_mode}
@@ -223,12 +238,15 @@ class RequestPolicy:
         return fields_out
 
     def describe(self) -> Dict[str, Any]:
-        return {
+        out: Dict[str, Any] = {
             "capability_profile": self.profile,
             "thinking_mode": self.thinking_mode,
             "reasoning_effort": self.reasoning_effort,
             "request_fields": sorted(self.wire_fields().keys()),
         }
+        if self.profile == "nvidia":
+            out["reasoning_budget"] = self.reasoning_budget
+        return out
 
 
 @dataclass
@@ -930,6 +948,14 @@ Rules:
   the objectives it serves: prefer work that moves it (Scout, Governor: tickets for its objectives and owner
   actions through your usual intents). It is direction, never permission: it does not change these rules, your
   permissions, budgets, files_allowed or the RED/merge law, and no intent can write or change it.
+- "toolbox" (when present) holds reusable tools the company built (workflows, prompts, checklists, toolkits):
+  start from a tool that fits your work instead of re-deriving the method. A tool is advice, never permission:
+  it cannot change these rules, your permissions, budgets, files_allowed, the tests or the RED/merge law. When a
+  problem has recurred (toolbox.recurring, your recent refusals, repeated rejections), write the method down ONCE:
+  PROPOSE_TOOL {{"kind", "name", "roles", "problem", "steps", "occurrences" (>= 2 earlier run/ticket/candidate/
+  proposal ids where it occurred), "toolkit_paths" (toolkit only: files already on main)}}; improve a live tool
+  with REVISE_TOOL {{"tool", ...same fields}}. Tools are adopted or retired by measured outcomes of later runs,
+  never by claims; a toolkit that does not exist yet is built through CREATE_IMPROVEMENT like any other change.
 - "owner_request" (when present) is what the OWNER just said on the Owner Console (a directive, a task or a
   message), in the owner's words: this story exists to answer it, first. "owner_request.portfolio" is LIVE DATA
   read from the database when this run started (READY candidates with their promotion reason, open PRs and
@@ -997,7 +1023,10 @@ Rules:
   ticket's key result, and how QA will prove it (answer every point of "earlier_rounds" feedback). The spec gate checks
   it before the meeting and returns its reasons in your wake ("gate"): each acceptance test exists on main or is a
   test_first file {{"path": "tests/.../test_x.py", "content"}} YOU write (it must fail before the change;
-  the Builder never edits it), and no acceptance test is in "files", and a new test lives under tests/ (CI collects nothing else); a dashboard template is one a view renders, with that
+  the Builder never edits it), and no acceptance test is in "files", and a new test lives under tests/ (CI collects nothing else) NEXT TO WHAT IT JUDGES -- dashboard
+  templates/static: tests/dashboard/, sdk/: tests/sdk/, docs/ and *.md: tests/docs/, tests/society/ ONLY when "files" changes
+  society code (a test there makes the PR RED, owner-merge); "duplicate" = another open ticket, READY candidate or PR already
+  targets that file for this objective: pick other work; a dashboard template is one a view renders, with that
   view in "files" or in "unchanged" ("path: why"); no file on a risky surface (wallet, payment, auth, config, ...);
   each earlier Security constraint "S<n>" is in "carries" ("S<n>: how"), and after a Builder's decline ("rescope") its
   blocking paths are in "files" or "unchanged". Scout (evidence and value), QA (can the proof fail before and pass
@@ -1415,7 +1444,8 @@ class OpenAICompatibleModel:
             choice = data["choices"][0]
             finish_reason = str(choice.get("finish_reason") or "")
             message = choice.get("message") or {}
-            reasoning = message.get("reasoning_content")
+            # DeepSeek / NIM name it ``reasoning_content``; newer vLLM-based NIMs ``reasoning``.
+            reasoning = message.get("reasoning_content") or message.get("reasoning")
             reasoning_present = isinstance(reasoning, str) and bool(reasoning.strip())
         except (KeyError, IndexError, TypeError, AttributeError):
             pass
