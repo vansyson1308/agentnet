@@ -260,6 +260,12 @@ class ProbeResult:
 def _thinking_hint(policy: Any) -> Optional[str]:
     if policy.profile == "anthropic":
         return None  # Claude's thinking has its own budget inside max_tokens; effort sets its depth
+    if policy.profile == "nvidia":
+        if policy.thinking_mode == "disabled" or policy.reasoning_effort == "none":
+            return None
+        return ("Nemotron thinking tokens share the output budget; for structured output set "
+                "SOCIETY_MODEL_THINKING_MODE=disabled, or keep it on with SOCIETY_MODEL_REASONING_BUDGET well below "
+                "SOCIETY_MODEL_MAX_OUTPUT_TOKENS")
     if policy.profile == "deepseek" and policy.thinking_mode != "disabled":
         return ("DeepSeek thinks by default (effort high) and reasoning consumes the output budget; "
                 "set SOCIETY_MODEL_THINKING_MODE=disabled and SOCIETY_MODEL_REASONING_EFFORT=none for structured output")
