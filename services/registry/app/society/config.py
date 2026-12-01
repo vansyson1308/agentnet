@@ -100,8 +100,13 @@ OUTPUT_FORMATS = ("auto", "json_object", "json_schema")
 #              ``reasoning_effort`` (none|low|high|max);
 #   anthropic — Claude Messages API (``SOCIETY_MODEL_PROVIDER=anthropic`` only):
 #              adaptive thinking (``thinking={"type": "adaptive"}``) and
-#              ``output_config.effort`` (low|medium|high|xhigh|max).
-CAPABILITY_PROFILES = ("generic", "deepseek", "anthropic")
+#              ``output_config.effort`` (low|medium|high|xhigh|max);
+#   nvidia    — NVIDIA NIM / build.nvidia.com (Nemotron 3 family): the
+#              documented chat-template toggle
+#              (``chat_template_kwargs={"enable_thinking": bool}``, plus
+#              ``"low_effort": true`` for effort ``low``) and the optional
+#              ``reasoning_budget`` cap on thinking tokens.
+CAPABILITY_PROFILES = ("generic", "deepseek", "anthropic", "nvidia")
 # ``auto`` never sends a thinking field (the provider's default applies).
 THINKING_MODES = ("auto", "disabled", "enabled")
 # ``auto`` never sends ``reasoning_effort``; ``none`` disables reasoning
@@ -109,6 +114,9 @@ THINKING_MODES = ("auto", "disabled", "enabled")
 REASONING_EFFORTS = ("auto", "none", "low", "medium", "high", "xhigh", "max")
 DEEPSEEK_REASONING_EFFORTS = ("auto", "none", "low", "high", "max")
 ANTHROPIC_REASONING_EFFORTS = ("auto", "low", "medium", "high", "xhigh", "max")
+# What the Nemotron chat template can express: off (none), on with low effort
+# (low), on (high). Anything finer is not documented, so it is refused.
+NVIDIA_REASONING_EFFORTS = ("auto", "none", "low", "high")
 ANTHROPIC_DEFAULT_BASE_URL = "https://api.anthropic.com"
 # First-party list prices, USD per 1K tokens (input, output), for budget
 # accounting of the anthropic provider. Cache reads and cache writes are priced
@@ -198,6 +206,10 @@ class SocietySettings:
     model_capability_profile: str = field(default_factory=lambda: os.getenv("SOCIETY_MODEL_CAPABILITY_PROFILE", "generic").strip().lower())
     model_thinking_mode: str = field(default_factory=lambda: os.getenv("SOCIETY_MODEL_THINKING_MODE", "auto").strip().lower())
     model_reasoning_effort: str = field(default_factory=lambda: os.getenv("SOCIETY_MODEL_REASONING_EFFORT", "auto").strip().lower())
+    # Hard cap on thinking tokens (nvidia profile only; 0 = not sent). Thinking
+    # tokens count against SOCIETY_MODEL_MAX_OUTPUT_TOKENS, so a budget keeps
+    # room for the JSON answer.
+    model_reasoning_budget: int = field(default_factory=lambda: _int("SOCIETY_MODEL_REASONING_BUDGET", 0, minimum=0))
     # anthropic only: let the API re-run a declined request on a fallback model
     model_refusal_fallback: bool = field(default_factory=lambda: _bool("SOCIETY_MODEL_REFUSAL_FALLBACK", True))
     # anthropic only: prompt-cache TTL of a decide run's stable prefix (MODEL_CACHE_TTLS)
@@ -594,6 +606,16 @@ def validate_settings(s: "SocietySettings", *, model_caller: bool = False) -> li
         problems.append(f"SOCIETY_MODEL_REASONING_EFFORT={s.model_reasoning_effort!r} is not documented by DeepSeek (use {'|'.join(DEEPSEEK_REASONING_EFFORTS)})")
     elif s.model_capability_profile == "anthropic" and s.model_reasoning_effort not in ANTHROPIC_REASONING_EFFORTS:
         problems.append(f"SOCIETY_MODEL_REASONING_EFFORT={s.model_reasoning_effort!r} is not a Claude effort level (use {'|'.join(ANTHROPIC_REASONING_EFFORTS)})")
+    elif s.model_capability_profile == "nvidia" and s.model_reasoning_effort not in NVIDIA_REASONING_EFFORTS:
+        problems.append(f"SOCIETY_MODEL_REASONING_EFFORT={s.model_reasoning_effort!r} is not expressible by the Nemotron chat template (use {'|'.join(NVIDIA_REASONING_EFFORTS)})")
+    if s.model_capability_profile == "nvidia" and s.model_provider != "openai_compatible":
+        problems.append("SOCIETY_MODEL_CAPABILITY_PROFILE=nvidia goes with SOCIETY_MODEL_PROVIDER=openai_compatible (NIM is OpenAI-compatible)")
+    if s.model_reasoning_budget and s.model_capability_profile != "nvidia":
+        problems.append("SOCIETY_MODEL_REASONING_BUDGET is only sent with SOCIETY_MODEL_CAPABILITY_PROFILE=nvidia; unset it")
+    if s.model_reasoning_budget and (s.model_thinking_mode == "disabled" or s.model_reasoning_effort == "none"):
+        problems.append("SOCIETY_MODEL_REASONING_BUDGET needs thinking on; it contradicts SOCIETY_MODEL_THINKING_MODE=disabled / SOCIETY_MODEL_REASONING_EFFORT=none")
+    if s.model_reasoning_budget and s.model_reasoning_budget >= s.model_max_output_tokens:
+        problems.append("SOCIETY_MODEL_REASONING_BUDGET must be below SOCIETY_MODEL_MAX_OUTPUT_TOKENS (thinking shares the output budget; the JSON answer needs room)")
     if (s.model_provider == "anthropic") != (s.model_capability_profile == "anthropic"):
         problems.append("SOCIETY_MODEL_CAPABILITY_PROFILE=anthropic goes with SOCIETY_MODEL_PROVIDER=anthropic, and only with it")
     if s.model_provider == "anthropic" and "deepseek" in (s.model_base_url or "").lower():

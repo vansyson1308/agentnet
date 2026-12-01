@@ -9,7 +9,7 @@ the runtime depends on. Three implementations ship:
   configured. It is *not* an LLM and is labelled as such in every run row
   (``model_provider='scripted'``).
 * ``OpenAICompatibleModel`` — any ``/chat/completions`` endpoint (OpenAI,
-  DeepSeek, Ollama, vLLM…) with JSON-object output, strict timeout and
+  DeepSeek, NVIDIA NIM / Nemotron, Ollama, vLLM…) with JSON-object output, strict timeout and
   usage-based cost accounting. Selected by ``SOCIETY_MODEL_PROVIDER=
   openai_compatible`` plus ``SOCIETY_MODEL_BASE_URL/_API_KEY``.
 * ``AnthropicModel`` — Claude through the official ``anthropic`` SDK
@@ -188,6 +188,7 @@ class RequestPolicy:
     profile: str = "generic"
     thinking_mode: str = "auto"
     reasoning_effort: str = "auto"
+    reasoning_budget: int = 0
 
     @classmethod
     def from_settings(cls, settings: SocietySettings) -> "RequestPolicy":
@@ -195,12 +196,13 @@ class RequestPolicy:
             profile=getattr(settings, "model_capability_profile", "generic"),
             thinking_mode=getattr(settings, "model_thinking_mode", "auto"),
             reasoning_effort=getattr(settings, "model_reasoning_effort", "auto"),
+            reasoning_budget=int(getattr(settings, "model_reasoning_budget", 0) or 0),
         )
 
     @property
     def controls_thinking(self) -> bool:
         """Whether this profile can express a thinking toggle at all."""
-        return self.profile in ("deepseek", "anthropic")
+        return self.profile in ("deepseek", "anthropic", "nvidia")
 
     def wire_fields(self) -> Dict[str, Any]:
         fields_out: Dict[str, Any] = {}
@@ -210,6 +212,19 @@ class RequestPolicy:
                 fields_out["thinking"] = {"type": "adaptive"}
             if self.reasoning_effort != "auto":
                 fields_out["output_config"] = {"effort": self.reasoning_effort}
+        elif self.profile == "nvidia":
+            # Nemotron 3 on NIM: the chat template is the only switch.
+            # off: thinking disabled or effort none; on: thinking enabled or any
+            # explicit effort; auto + auto sends nothing (the model default).
+            if self.thinking_mode == "disabled" or self.reasoning_effort == "none":
+                fields_out["chat_template_kwargs"] = {"enable_thinking": False}
+            elif self.thinking_mode == "enabled" or self.reasoning_effort in ("low", "high"):
+                kwargs: Dict[str, Any] = {"enable_thinking": True}
+                if self.reasoning_effort == "low":
+                    kwargs["low_effort"] = True
+                fields_out["chat_template_kwargs"] = kwargs
+                if self.reasoning_budget > 0:
+                    fields_out["reasoning_budget"] = self.reasoning_budget
         elif self.profile == "deepseek":
             if self.thinking_mode in ("disabled", "enabled"):
                 fields_out["thinking"] = {"type": self.thinking_mode}
@@ -223,12 +238,15 @@ class RequestPolicy:
         return fields_out
 
     def describe(self) -> Dict[str, Any]:
-        return {
+        out: Dict[str, Any] = {
             "capability_profile": self.profile,
             "thinking_mode": self.thinking_mode,
             "reasoning_effort": self.reasoning_effort,
             "request_fields": sorted(self.wire_fields().keys()),
         }
+        if self.profile == "nvidia":
+            out["reasoning_budget"] = self.reasoning_budget
+        return out
 
 
 @dataclass
@@ -1426,7 +1444,8 @@ class OpenAICompatibleModel:
             choice = data["choices"][0]
             finish_reason = str(choice.get("finish_reason") or "")
             message = choice.get("message") or {}
-            reasoning = message.get("reasoning_content")
+            # DeepSeek / NIM name it ``reasoning_content``; newer vLLM-based NIMs ``reasoning``.
+            reasoning = message.get("reasoning_content") or message.get("reasoning")
             reasoning_present = isinstance(reasoning, str) and bool(reasoning.strip())
         except (KeyError, IndexError, TypeError, AttributeError):
             pass
