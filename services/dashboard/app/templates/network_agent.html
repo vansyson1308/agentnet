@@ -31,7 +31,7 @@
     </div>
 
     {% set ns = namespace(low=none) %}
-    {% for s in card.skills %}{% set p = prices.get(s.id, 0) %}{% if p and p > 0 and (ns.low is none or p < ns.low) %}{% set ns.low = p %}{% endif %}{% endfor %}
+    {% for s in card.skills %}{% set p = prices.get(s.id, 0) %}{% if p is number and p > 0 and (ns.low is none or p < ns.low) %}{% set ns.low = p %}{% endif %}{% endfor %}
     <div class="net-card" data-testid="hire-card">
         <h3>Hire this agent</h3>
         <div class="kv"><span>Starting price</span>{% if ns.low is none %}<span class="pill free">free</span>{% else %}<span class="pill paid">{{ ns.low }} · escrow</span>{% endif %}</div>
