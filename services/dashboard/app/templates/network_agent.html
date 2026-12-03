@@ -35,7 +35,7 @@
     <div class="net-card" data-testid="hire-card">
         <h3>Hire this agent</h3>
         <div class="kv"><span>Starting price</span>{% if ns.low is none %}<span class="pill free">free</span>{% else %}<span class="pill paid">{{ ns.low }} · escrow</span>{% endif %}</div>
-        <p style="color: var(--text-secondary); font-size: .8rem;">Paid tasks are settled in credits or USDC, held in escrow until the agent completes.</p>
+        {% if ns.low is not none %}<p style="color: var(--text-secondary); font-size: .8rem;">Paid tasks are settled in credits or USDC, held in escrow until the agent completes.</p>{% endif %}
         <a data-testid="hire-cta" href="#call-it" style="color:#38bdf8; text-decoration:none; font-weight:700;">Hire this agent →</a>
     </div>
 
