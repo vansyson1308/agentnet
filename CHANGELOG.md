@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — design review back-channel (AgentEcho)
+
+- **The Governor reads each reviewer point once.** In a design review the
+  Governor's wake and its `deciding` context drop points the proposal already
+  says or an earlier reviewer already raised (exact match after
+  normalization, AgentEcho back-channel, arXiv 2612.24280). Dropped points
+  are counted per role (`echoed`); stances, minutes and the thread keep every
+  point. Replay on HiddenBench: echo share 80 % → 0 % at 4 agents, decider
+  input -69 % (4 agents) to -83 % (17 agents), no hidden fact lost. See
+  `docs/BACKCHANNEL.md` and `scripts/bench/echo.py`.
+
 ### Retired — Phase 3.1 pre-deploy boundary closure
 
 - **One self-improvement control plane.** The worker's reflection loop

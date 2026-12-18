@@ -23,6 +23,9 @@ Rules the models cannot argue with:
   REVIEW_DESIGN (stance ``abstain`` when they have nothing specific), the Governor
   DECIDE_DESIGN with every position in its wake; after ``go`` the Architect is
   offered the design (REQUEST_CODE_CHANGE), not another proposal (G1j);
+- the Governor reads each reviewer point once (``backchannel.py``, AgentEcho): a point that
+  only repeats the proposal or an earlier reviewer is dropped from its VIEW and counted as
+  ``echoed``; stances, minutes, history and the thread keep every point as posted;
 - a timeout is never approval, and never strands a ticket (``sweep``): every stage
   gets ONE re-wake of the roles that have not acted, with a fresh window; then no
   proposal returns the ticket to ``proposed``, a reviewer who stayed quiet is
@@ -45,6 +48,7 @@ from typing import Any, Dict, List, Optional
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from . import backchannel
 from .events import EventType, emit_event, utcnow
 from .intents import CONDITIONS_LIMIT, CONSTRAINTS_LIMIT, POINTS_LIMIT, RATIONALE_LIMIT
 
@@ -279,13 +283,21 @@ def _governor_brief(review: Dict[str, Any], why: str) -> Dict[str, Any]:
     from .context import untrusted  # noqa: PLC0415 -- context imports this module
 
     positions = review.get("positions") or {}
-    return {"positions": untrusted({r: {"stance": p["stance"], "points": list(p.get("points") or [])} for r, p in positions.items()}, source="agent:reviewers"),
-            "stances": {r: p["stance"] for r, p in positions.items()}, "missing": _missing(review), "silent": _silent(review), "why": why}
+    view, echo = backchannel.filter_positions(positions, review.get("proposal"))
+    # the wake carries stance and points (plus what was dropped as echo); constraints and the
+    # rest of each position stay in context_view, as before
+    brief = {r: {k: p[k] for k in ("stance", "points", "echoed") if k in p} for r, p in view.items()}
+    return {"positions": untrusted(brief, source="agent:reviewers"),
+            "stances": {r: p["stance"] for r, p in positions.items()}, "missing": _missing(review), "silent": _silent(review), "why": why,
+            "backchannel": echo}
 
 
 def _ready(db: Session, review: Dict[str, Any], *, why: str, causation: Any = None) -> None:
     _update(db, review["id"], status="deciding", stage_at=utcnow())
-    _wake(db, get(db, review["id"]), causation=causation, extra=_governor_brief(review, why))
+    brief = _governor_brief(review, why)
+    echo = brief["backchannel"]
+    _log("ready", review, points=echo["sent"], kept=echo["kept"], echo_share=echo["echo_share"])
+    _wake(db, get(db, review["id"]), causation=causation, extra=brief)
 
 
 def decide(db: Session, *, review_id: Any, correlation_id: Any, agent: Any, decision: Dict[str, Any]) -> Dict[str, Any]:
@@ -321,8 +333,9 @@ def _settle(db: Session, review: Dict[str, Any], decision: Dict[str, Any]) -> No
                                                          "positions": review.get("positions"), "decision": decision}]
         _update(db, review["id"], history=history, round=int(review["round"]) + 1, status="proposing", proposal=None, positions={},
                 correlation_id=uuid.uuid4(), stage_at=utcnow())
+        # the Architect wrote the proposal: points that only repeat it (or each other) are echo (backchannel.py)
         feedback = {"rationale": decision.get("rationale"), "conditions": decision.get("conditions") or [], "constraints": security_constraints(review),
-                    "positions": {r: {"stance": p["stance"], "points": p["points"]} for r, p in (review.get("positions") or {}).items()}}
+                    "positions": backchannel.filter_positions(review.get("positions"), review.get("proposal"))[0]}
         _request_round(db, get(db, review["id"]), t, feedback=feedback)
         return
     minutes = _minutes(review, decision)
@@ -461,7 +474,9 @@ def context_view(db: Session, correlation_id: Any) -> Dict[str, Any]:
         "ticket": _ticket_brief(t),
         "work_packet": work_packet.for_ticket(db, t),
         "proposal": untrusted(review["proposal"], source="agent:architect") if review["proposal"] else None,
-        "positions": untrusted(review["positions"] or {}, source="agent:reviewers"),
+        # the Governor decides on each point once (backchannel.py); earlier stages see the positions as posted
+        "positions": untrusted(backchannel.filter_positions(review["positions"], review["proposal"])[0] if review["status"] == "deciding"
+                               else review["positions"] or {}, source="agent:reviewers"),
         "missing": _missing(review) if review["status"] == "deciding" else [],
         "silent": _silent(review),
         "earlier_rounds": untrusted(review["history"] or [], source="agent:review_history"),
