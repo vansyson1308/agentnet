@@ -18,10 +18,12 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 def test_fingerprint_is_the_papers_8_byte_sha256_prefix_over_normalized_text():
     import hashlib
 
-    assert fingerprint("Add a test") == hashlib.sha256(b"add a test").digest()[:8]
+    assert fingerprint("Add a test") == hashlib.sha256(b"Add a test").digest()[:8]
     assert len(fingerprint("x")) == FINGERPRINT_BYTES
     # the same sentence re-typed is the same unit; a paraphrase is not
-    assert fingerprint("  Add a   TEST. ") == fingerprint("add a test")
+    assert fingerprint("  Add a   test. ") == fingerprint("Add a test")
+    # case is kept: a reviewer correcting a literal is not an echo
+    assert fingerprint("Accept only role 'admin'") != fingerprint("Accept only role 'ADMIN'")
     assert fingerprint("\uff21dd a test") == fingerprint("Add a test")  # NFKC: full-width A
     assert fingerprint("add one test") != fingerprint("add a test")
     assert normalize(None) == "" and normalize("  - ") == ""
@@ -30,7 +32,7 @@ def test_fingerprint_is_the_papers_8_byte_sha256_prefix_over_normalized_text():
 def test_relay_keeps_only_what_the_decider_lacks_and_no_earlier_speaker_sent():
     held = ["shared fact one", "shared fact two"]
     speakers = [("a", ["shared fact one", "hidden A", "shared fact two"]),
-                ("b", ["Shared fact one.", "hidden A", "hidden B", "hidden B"]),
+                ("b", ["shared fact one.", "hidden A", "hidden B", "hidden B"]),
                 ("c", ["shared fact two"])]
     r = relay(held, speakers)
     assert r.kept == {"a": ["hidden A"], "b": ["hidden B"], "c": []}
@@ -66,15 +68,15 @@ def test_proposal_units_are_what_the_governor_already_holds():
     assert backchannel.proposal_units(None) == []
 
 
-def test_positions_as_the_governor_reads_them_each_point_once_stances_untouched():
-    positions = {"scout": {"stance": "support", "points": ["callers relying on 'yes' -> False", "worth doing: O3 moves", "the proof is specific"], "agent": "S"},
+def test_positions_as_the_governor_reads_them_each_point_once_other_fields_untouched():
+    positions = {"scout": {"stance": "support", "points": ["callers relying on 'yes' -> False", "worth doing: O3 moves", "The proof is specific"], "agent": "S"},
                  "qa": {"stance": "concern", "points": ["The proof is specific.", "needs a failing case for 'on'"], "agent": "Q"},
                  "security": {"stance": "object", "points": ["callers relying on 'yes' -> False", "no new dependency"], "constraints": ["no new dependency"], "agent": "X"}}
     view, stats = filter_positions(positions, PROPOSAL)
     # security speaks first (its stance bars go), then qa, then scout
-    assert view["security"] == {"stance": "object", "points": ["no new dependency"], "echoed": {"proposal": 1}}
-    assert view["qa"] == {"stance": "concern", "points": ["The proof is specific.", "needs a failing case for 'on'"]}
-    assert view["scout"] == {"stance": "support", "points": ["worth doing: O3 moves"], "echoed": {"proposal": 1, "qa": 1}}
+    assert view["security"] == {"stance": "object", "points": ["no new dependency"], "constraints": ["no new dependency"], "agent": "X", "echoed": {"proposal": 1}}
+    assert view["qa"] == positions["qa"]
+    assert view["scout"] == {"stance": "support", "points": ["worth doing: O3 moves"], "agent": "S", "echoed": {"proposal": 1, "qa": 1}}
     assert {r: v["stance"] for r, v in view.items()} == {r: p["stance"] for r, p in positions.items()}
     assert (stats["sent"], stats["kept"], stats["held_by_decider"], stats["sent_before"]) == (7, 4, 2, 1)
     # nothing posted is edited: the filter is a view
@@ -84,7 +86,7 @@ def test_positions_as_the_governor_reads_them_each_point_once_stances_untouched(
 def test_without_echo_the_view_is_exactly_the_old_one():
     positions = {"qa": {"stance": "support", "points": ["qa: the proof is specific"]}, "scout": {"stance": "silent", "points": [], "by": "runtime"}}
     view, stats = filter_positions(positions, PROPOSAL)
-    assert view == {"qa": {"stance": "support", "points": ["qa: the proof is specific"]}, "scout": {"stance": "silent", "points": []}}
+    assert view == positions
     assert stats["echo_share"] == 0.0
 
 
@@ -95,7 +97,7 @@ def test_the_governor_brief_carries_the_filtered_positions_and_structural_echo_c
     brief = design_review._governor_brief(review, "all reviewers spoke")
     data = brief["positions"]["data"]
     assert brief["positions"]["_untrusted"] is True
-    assert data["security"] == {"stance": "support", "points": ["cover 'on' too"]}
+    assert data["security"] == {"stance": "support", "points": ["cover 'on' too"], "constraints": []}
     assert data["qa"] == {"stance": "support", "points": [], "echoed": {"proposal": 1, "security": 1}}
     assert brief["stances"] == {"qa": "support", "security": "support"} and brief["missing"] == ["scout"]
     echo = brief["backchannel"]

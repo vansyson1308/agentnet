@@ -34,7 +34,7 @@ In AgentNet this is a **view filter**, deterministic and model-free:
 - the wake carries structural counts (`backchannel: sent, kept, held_by_decider, sent_before,
   echo_share, bytes`) and the worker log has one `design_review ready ... echo_share=` line.
 
-Matching is exact after normalization (whitespace, case, NFKC, surrounding punctuation).
+Matching is exact after normalization (whitespace, NFKC, surrounding punctuation). Case is kept: `ADMIN` and `admin` are different requirements.
 Paraphrases are not matched: the paper's list form for reworded holdings needs a model and is not
 implemented. The Governor's general inbox (`context._messages`) still lists the review thread.
 

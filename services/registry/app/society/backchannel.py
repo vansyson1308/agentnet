@@ -23,7 +23,7 @@ relayed -- so no information is lost, only its repetition. Each dropped point
 is counted against where its first copy came from (``echoed``), so the decider
 still sees that a reviewer agreed, without the copy counting as new evidence.
 
-Normalization (whitespace, case, Unicode NFKC, surrounding punctuation) is a
+Normalization (whitespace, Unicode NFKC, surrounding punctuation; never case) is a
 little wider than the reference's ``text.strip()``: reviewers re-type the same
 sentence. Paraphrases are NOT matched (the paper's list form for reworded
 holdings needs a model; it is not implemented here).
@@ -45,7 +45,8 @@ _EDGE = " \t\r\n.,;:!?-*\u2022\"'`()[]"
 
 
 def normalize(text: Any) -> str:
-    s = unicodedata.normalize("NFKC", str(text or "")).casefold()
+    # No case folding: role 'ADMIN' and role 'admin' are different requirements.
+    s = unicodedata.normalize("NFKC", str(text or ""))
     return " ".join(s.split()).strip(_EDGE)
 
 
@@ -143,15 +144,16 @@ REVIEW_ORDER = ("security", "qa", "scout")
 def filter_positions(positions: Mapping[str, Mapping[str, Any]] | None, proposal: Mapping[str, Any] | None) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Any]]:
     """Reviewer positions as the Governor should read them: each point once, and none it holds.
 
-    Returns ``({role: {"stance", "points"[, "echoed"]}}, stats)``. A role's entry is exactly
-    ``{"stance", "points"}`` when nothing of it was echo; ``echoed`` (origin -> count) appears
-    only when a point was dropped. Stances are never touched."""
+    Returns ``({role: position}, stats)``. Each position keeps every field as posted (stance,
+    constraints, ...) with ``points`` filtered; it is exactly the posted position when nothing of
+    it was echo, and gains ``echoed`` (origin -> count) only when a point was dropped."""
     positions = dict(positions or {})
     order = [r for r in REVIEW_ORDER if r in positions] + sorted(r for r in positions if r not in REVIEW_ORDER)
     r = relay(proposal_units(proposal), [(role, list((positions[role] or {}).get("points") or [])) for role in order])
     view: Dict[str, Dict[str, Any]] = {}
     for role, p in positions.items():
-        entry: Dict[str, Any] = {"stance": (p or {}).get("stance"), "points": r.kept.get(role, [])}
+        entry: Dict[str, Any] = dict(p or {})
+        entry["points"] = r.kept.get(role, [])
         if role in r.echoed:
             entry["echoed"] = {("proposal" if k == DECIDER else k): v for k, v in r.echoed[role].items()}
         view[role] = entry
