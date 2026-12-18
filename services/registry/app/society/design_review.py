@@ -284,7 +284,10 @@ def _governor_brief(review: Dict[str, Any], why: str) -> Dict[str, Any]:
 
     positions = review.get("positions") or {}
     view, echo = backchannel.filter_positions(positions, review.get("proposal"))
-    return {"positions": untrusted(view, source="agent:reviewers"),
+    # the wake carries stance and points (plus what was dropped as echo); constraints and the
+    # rest of each position stay in context_view, as before
+    brief = {r: {k: p[k] for k in ("stance", "points", "echoed") if k in p} for r, p in view.items()}
+    return {"positions": untrusted(brief, source="agent:reviewers"),
             "stances": {r: p["stance"] for r, p in positions.items()}, "missing": _missing(review), "silent": _silent(review), "why": why,
             "backchannel": echo}
 

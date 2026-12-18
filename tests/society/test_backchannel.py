@@ -97,7 +97,7 @@ def test_the_governor_brief_carries_the_filtered_positions_and_structural_echo_c
     brief = design_review._governor_brief(review, "all reviewers spoke")
     data = brief["positions"]["data"]
     assert brief["positions"]["_untrusted"] is True
-    assert data["security"] == {"stance": "support", "points": ["cover 'on' too"], "constraints": []}
+    assert data["security"] == {"stance": "support", "points": ["cover 'on' too"]}  # the wake shape is unchanged
     assert data["qa"] == {"stance": "support", "points": [], "echoed": {"proposal": 1, "security": 1}}
     assert brief["stances"] == {"qa": "support", "security": "support"} and brief["missing"] == ["scout"]
     echo = brief["backchannel"]
